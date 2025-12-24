@@ -1,0 +1,219 @@
+Product spec (POC): “ShelfSpot” (Android)
+1) Goal and scope
+
+Goal: Help blind/low-vision shoppers precisely locate a specific product once they are already in the correct aisle by scanning shelves with the phone camera and receiving real-time tone guidance (left/right/up/down/centered).
+
+Assumptions for this POC
+
+User will use the easiest setup: phone speaker (no headphones requirement).
+
+Tones-only prompts (no speech).
+
+Product library size: tens of products.
+
+Product loading can be done with help from a sighted person; UI for loading can be simple.
+
+Non-goals (POC)
+
+Navigation to aisle.
+
+Handling crowded shelves, poor lighting, glare, or advanced edge cases.
+
+Network/cloud recognition.
+
+2) Primary user story (happy path)
+
+User opens the app.
+
+User selects a product from a local list.
+
+User taps “Scan” and points camera at shelf area.
+
+App processes camera frames on-device and searches for the selected product.
+
+When detected, app plays directional tones guiding the user to center the product.
+
+When centered, app plays a distinct “Found” tone; user picks the item.
+
+3) UX principles (POC)
+
+Minimal steps: select product → scan → center.
+
+Tones-only guidance: no spoken UI during scanning.
+
+Simple loading UI: optimized for fast product setup with sighted assistance.
+
+High contrast / large controls: while blind-first, the loading phase should be easy for a helper too.
+
+4) Functional requirements
+4.1 Product library (local)
+
+Store a local catalog of products, each with:
+
+Product name (string)
+
+Optional brand/category
+
+Reference images (multiple angles)
+
+Support:
+
+List products (scrollable list; searchable by name).
+
+Add product.
+
+Edit product name and replace/add/remove images.
+
+Delete product.
+
+Persist everything locally (metadata + images).
+
+4.2 Add product flow (POC)
+
+Guided but simple capture flow:
+
+User/helper enters product name.
+
+Capture 3–8 photos of packaging (front/back/angles).
+
+Save locally.
+
+No advanced validation/quality checks in this version.
+
+4.3 Scanning mode (core)
+
+One primary control: Start/Stop scanning.
+
+Camera preview may be shown (optional), but must not be required for usage.
+
+Continuous on-device processing of frames while scanning is active.
+
+States and feedback:
+
+Searching (no match): remain silent (or play a single subtle “search” tone when scanning starts).
+
+Tracking (match found): play directional tones indicating where to move the camera so the product moves toward center:
+
+Left / Right / Up / Down
+
+Centered/Found
+
+Centering logic:
+
+Compute detected product bounding box center vs frame center.
+
+If offset is larger than tolerance → directional tone.
+
+If within tolerance → “Found” tone (repeat while centered).
+
+4.4 Multiple instances handling (fixed behavior)
+
+If multiple instances of the product are detected, the app locks onto the largest bounding box (assumed closest/most prominent) and guides toward centering that instance.
+
+5) Recognition approach (POC): Option B (fastest to build)
+
+Constraint: recognition must run locally on Android.
+
+Template/feature matching approach
+
+Preprocess reference images for the selected product:
+
+Extract local features and descriptors (mobile-friendly feature detector/descriptor).
+
+Store extracted features locally for each reference image.
+
+During scanning:
+
+For each frame (or downsampled frame):
+
+Extract features.
+
+Match against each reference image’s features.
+
+Use geometric verification (e.g., RANSAC homography) to confirm a valid match.
+
+If confirmed, estimate product location → bounding box / projected quadrilateral.
+
+Output:
+
+Match confidence score.
+
+Product location for guidance tones.
+
+Notes for POC practicality
+
+Limit compute by:
+
+Lowering processing resolution (e.g., 640px wide).
+
+Processing every Nth frame (e.g., 5–10 FPS effective).
+
+Matching only against the currently selected product’s references (tens of products overall, but only 3–8 reference images per selected product during scan).
+
+6) Tone guidance spec (tones-only)
+
+Distinct, learnable tone set:
+
+Left: Tone A
+
+Right: Tone B
+
+Up: Tone C
+
+Down: Tone D
+
+Found/Centered: Tone E (most distinctive)
+
+Update cadence:
+
+While tracking: update tones frequently enough to feel continuous (target ~5–10 updates/sec).
+
+Avoid overlapping tones; enforce a minimum gap between tones (e.g., 80–150 ms).
+
+Jitter control:
+
+Use a small hysteresis band so the app doesn’t rapidly alternate directions near center.
+
+7) Performance targets (POC)
+
+Runs fully offline.
+
+Usable on mid-range Android devices.
+
+Guidance latency is “near real-time” (target < 300 ms per update when tracking).
+
+Scanning session stable for typical shopping duration (10+ minutes).
+
+8) Local storage
+
+Store in app-private storage:
+
+Product metadata (Room/SQLite)
+
+Reference images (internal files)
+
+Precomputed feature descriptors per reference image (internal files or DB blobs)
+
+9) Error handling (POC)
+
+Camera permission flow.
+
+“No product selected” guard.
+
+If scanning fails repeatedly to match:
+
+Simple UI hint: “Try capturing more angles in product setup” (tones-only requirement applies to scanning; setup screens can show text).
+
+10) MVP/POC acceptance criteria
+
+User can add a product with multiple images and it persists locally.
+
+User can select a product and start scanning.
+
+When product is visible and matchable:
+
+App provides directional tones that guide to centering.
+
+App plays “Found” tone when centered.
+
+If multiple instances exist, app consistently targets the largest.

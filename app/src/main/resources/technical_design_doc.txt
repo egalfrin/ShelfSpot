@@ -1,0 +1,358 @@
+Technical design doc (POC): ShelfSpot Android (on-device template/feature matching)
+1) Tech stack and libraries
+
+Language: Kotlin (recommended for modern Android)
+
+Min SDK: 26 (Android 8.0) (adjust if you must support older; performance is better with 26+)
+
+Camera: CameraX (camera-camera2, camera-lifecycle, camera-view) for simpler lifecycle + frame access
+
+Vision / matching: OpenCV for Android (AAR)
+
+Feature detection/description: ORB
+
+Matching: BFMatcher (Hamming)
+
+Verification: findHomography + RANSAC
+
+Storage: Room (SQLite) for metadata + internal app storage for images and precomputed features
+
+Audio tones: SoundPool (low latency) + AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+
+2) Core data model and local storage
+2.1 Room schema
+
+Product
+
+id: Long (PK)
+
+name: String
+
+brand: String?
+
+category: String?
+
+createdAt: Long
+
+ReferenceImage
+
+id: Long (PK)
+
+productId: Long (FK)
+
+filePath: String (internal storage path)
+
+width: Int
+
+height: Int
+
+createdAt: Long
+
+ReferenceFeatures
+
+referenceImageId: Long (PK/FK)
+
+kpFilePath: String (keypoints file)
+
+descFilePath: String (descriptors file)
+
+extractorVersion: Int (for invalidation if algorithm params change)
+
+Keep images and features in internal storage to avoid large blobs in SQLite.
+
+2.2 Files and formats
+
+Images stored as JPEG in app-private folder:
+
+/data/data/<pkg>/files/products/<productId>/<refId>.jpg
+
+Features stored per reference image:
+
+Keypoints: custom binary (x,y,angle,size,response,octave,classId) or JSON (binary preferred)
+
+Descriptors: raw OpenCV Mat bytes (ORB: CV_8U, length 32 per keypoint)
+
+Invalidation strategy: if ORB params change or OpenCV version changes → recompute features on next product load.
+
+3) App modules and responsibilities
+
+data/ Room DAOs + repositories
+
+camera/ CameraX setup + frame stream (ImageAnalysis)
+
+vision/ ORB extraction + matching + homography + box projection
+
+guidance/ state machine + direction decision + SoundPool playback
+
+ui/ product list, product add/edit, scan screen (minimal UI)
+
+4) Camera pipeline (CameraX)
+4.1 Configuration
+
+Use ProcessCameraProvider with:
+
+Preview (optional)
+
+ImageAnalysis with backpressure:
+
+STRATEGY_KEEP_ONLY_LATEST
+
+Target analysis resolution:
+
+Start with 640x480 (or 720p if device is strong; 640p is usually enough for ORB POC)
+
+Image format: YUV_420_888
+
+4.2 Frame processing flow
+
+In ImageAnalysis.Analyzer:
+
+Acquire ImageProxy
+
+Convert to grayscale Mat (fast path):
+
+Convert Y plane directly to grayscale Mat (avoid full RGB conversion)
+
+Rotate to upright orientation using imageProxy.imageInfo.rotationDegrees
+
+Downscale if needed (e.g., width 640)
+
+Pass to VisionEngine.processFrame(grayMat)
+
+Close ImageProxy ASAP
+
+Threading: run analysis on a dedicated ExecutorService (single thread). Keep UI thread clean.
+
+5) VisionEngine (Option B: ORB + BFMatcher + RANSAC)
+5.1 Reference preparation (on product selection)
+
+When user selects product:
+
+Load all reference images for that product (3–8)
+
+For each, ensure features exist:
+
+If not, compute ORB keypoints + descriptors and store
+
+Keep in memory:
+
+List<RefTemplate(kp, desc, width, height)>
+
+5.2 ORB parameters (POC defaults)
+
+Start with conservative params; tune later:
+
+nfeatures = 800 (reference), 600 (frame)
+
+scaleFactor = 1.2
+
+nlevels = 8
+
+edgeThreshold = 31
+
+patchSize = 31
+
+fastThreshold = 20
+
+5.3 Matching and verification
+
+Per frame:
+
+Extract ORB features from frame: (kpF, descF)
+
+For each reference template T:
+
+Match descT ↔ descF using BFMatcher(NORM_HAMMING)
+
+Apply ratio test (if using knnMatch k=2), e.g. 0.75
+
+If goodMatches < MIN_MATCHES (e.g., 15) → reject
+
+Compute homography:
+
+H = findHomography(pointsT, pointsF, RANSAC, ransacReprojThreshold=5.0)
+
+If H exists and inliers >= MIN_INLIERS (e.g., 12) → accept candidate
+
+Compute projected quadrilateral:
+
+template corners (0,0), (w,0), (w,h), (0,h) through perspectiveTransform
+
+Score candidate:
+
+score = inliersCount (or inliers ratio)
+
+Pick best candidate across templates:
+
+highest score; tie-breaker by larger projected area
+
+5.4 Bounding box output
+
+From projected quad:
+
+Compute axis-aligned bounding box (AABB) in frame coordinates
+
+Clamp within frame
+
+Output:
+
+bbox: RectF
+
+score: Int
+
+state: FOUND/TRACKING/SEARCHING
+
+5.5 Practical guardrails (POC)
+
+Reject if projected quad is wildly skewed / self-intersecting
+
+Reject if bbox area too small (e.g., < 1% of frame)
+
+Simple temporal smoothing:
+
+If last frame had a match, keep it for up to N=3 frames if current score is slightly below threshold (reduces flicker)
+
+6) Guidance state machine + direction decision
+6.1 States
+
+IDLE (not scanning)
+
+SEARCHING (scanning, no valid match)
+
+TRACKING (match exists but not centered)
+
+CENTERED (match exists and within tolerance)
+
+6.2 Centering math
+
+Frame center: (cx, cy)
+
+BBox center: (bx, by)
+
+Normalize offsets:
+
+dx = (bx - cx) / frameWidth
+
+dy = (by - cy) / frameHeight
+
+Tolerance (POC): abs(dx) <= 0.08 and abs(dy) <= 0.08 → CENTERED
+
+Otherwise:
+
+If abs(dx) > abs(dy):
+
+dx < 0 → LEFT
+
+dx > 0 → RIGHT
+
+Else:
+
+dy < 0 → UP
+
+dy > 0 → DOWN
+
+6.3 Tone playback rules
+
+Use SoundPool with 5 samples: LEFT/RIGHT/UP/DOWN/FOUND
+
+Playback throttling:
+
+TRACKING: play direction tone at most every 120 ms
+
+CENTERED: play FOUND tone at most every 250 ms
+
+Hysteresis:
+
+Enter CENTERED at tolerance 0.08, exit only when > 0.10
+
+Tones-only requirement is satisfied: no TTS in scan mode.
+
+7) UI screens (minimal)
+
+Product List
+
+RecyclerView list of products
+
+Search by name
+
+“Add product”
+
+Add/Edit Product
+
+Name field
+
+“Add photos” → camera capture (simple)
+
+Thumbnail grid
+
+Scan Screen
+
+Product name (text)
+
+Large Start/Stop button
+
+Optional tiny preview (can be hidden by default)
+
+Accessibility note: since setup is assisted, keep it simple. Scanning needs large controls.
+
+8) Performance plan (what developers should implement)
+
+Process grayscale only (Y plane)
+
+Downscale analysis frames to ~640px width
+
+Analyze at an effective 5–10 FPS:
+
+Implement “skip frames” counter in analyzer
+
+Keep ORB + matching on a single background thread
+
+Cache reference templates in memory for selected product
+
+Avoid allocations in hot loop:
+
+Reuse Mats where possible
+
+9) Testing plan (POC)
+
+Functional
+
+Add product, persist, restart app, verify load
+
+Scan and detect product in controlled environment
+
+Vision
+
+Unit-ish tests for:
+
+Feature extraction non-empty
+
+Homography validity and bbox generation
+
+Golden scenario clips:
+
+Record short videos of shelf and run offline test harness (optional but valuable)
+
+Guidance
+
+Verify direction outputs for synthetic bbox positions
+
+Verify hysteresis prevents rapid tone flipping near center
+
+10) Known limitations (accepted for POC)
+
+ORB matching may fail with reflective packaging, strong blur, similar-looking items, or extreme angles.
+
+No special handling for crowded shelves/poor lighting.
+
+No multi-target selection—largest instance only.
+
+11) Open decisions (safe defaults if you don’t want debates)
+
+Min SDK: 26
+
+Resolution: 640x480 analysis
+
+Thresholds: MIN_MATCHES=15, MIN_INLIERS=12, tolerance 0.08, hysteresis exit 0.10
+
+Frame skip: aim for 8 FPS effective on mid-range devices

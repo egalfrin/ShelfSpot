@@ -1,0 +1,424 @@
+AI Implementation Brief (POC) — “ShelfSpot” Android
+
+This is the “recipe” an AI/dev can follow to generate a working POC without guessing: screens, file list, data model, camera loop, ORB matching, guidance tones, and concrete method contracts.
+
+0) Fixed POC decisions (treat as requirements)
+
+Android: Kotlin
+
+Min SDK: 26
+
+Offline only
+
+Tones-only guidance (no TTS)
+
+Audio output: phone speaker
+
+Product library: tens of products, max 50 products / max 8 images per product
+
+Recognition approach: OpenCV ORB + BFMatcher(Hamming) + RANSAC homography
+
+Multiple detections: lock onto largest bounding-box area; tie-break by higher inlier count
+
+1) App screens + navigation
+
+Use simple Activities (fastest for POC):
+
+ProductListActivity
+
+List products (RecyclerView)
+
+Search box (optional)
+
+Tap product → open ScanActivity with productId
+
+“Add product” button → ProductEditActivity (create)
+
+ProductEditActivity
+
+Fields: product name (required), optional brand/category
+
+“Add photo” → camera capture (CameraX ImageCapture) and save to internal storage
+
+Thumbnail grid + delete photo
+
+“Save” persists product + images, triggers feature extraction for new images (sync or background)
+
+ScanActivity
+
+Large Start/Stop button
+
+Product name label
+
+No preview required (optional debug preview toggle if you want, default OFF)
+
+2) Project structure (file tree)
+app/
+  src/main/java/com/shelfspot/
+    App.kt
+    config/Config.kt
+
+    data/
+      AppDatabase.kt
+      dao/ProductDao.kt
+      dao/ReferenceImageDao.kt
+      dao/ReferenceFeaturesDao.kt
+      entity/Product.kt
+      entity/ReferenceImage.kt
+      entity/ReferenceFeatures.kt
+      repo/ProductRepository.kt
+
+    storage/
+      FileStore.kt
+      FeatureStore.kt
+
+    ui/
+      ProductListActivity.kt
+      ProductEditActivity.kt
+      ScanActivity.kt
+      adapter/ProductAdapter.kt
+      adapter/PhotoAdapter.kt
+
+    camera/
+      CameraController.kt
+      ShelfAnalyzer.kt
+      YuvToGray.kt
+
+    vision/
+      VisionEngine.kt
+      OrbExtractor.kt
+      TemplateMatcher.kt
+      model/RefTemplate.kt
+      model/DetectionResult.kt
+
+    guidance/
+      GuidanceController.kt
+      TonePlayer.kt
+      model/Guidance.kt
+
+  src/main/res/raw/
+    tone_left.wav
+    tone_right.wav
+    tone_up.wav
+    tone_down.wav
+    tone_found.wav
+
+3) Dependencies (declare explicitly, versions can be “latest stable”)
+
+Must-have libraries
+
+CameraX: camera-camera2, camera-lifecycle, camera-view
+
+Room: room-runtime, room-ktx, kapt room-compiler
+
+Kotlin coroutines (optional but recommended)
+
+OpenCV Android SDK (AAR/module)
+
+OpenCV inclusion (choose one and stick to it)
+
+Recommended for deterministic builds: Vendor OpenCV into the repo as a module (OpenCV-android-sdk) and add it as a dependency (implementation(project(":opencv"))), or include an AAR in libs/.
+
+Avoid “mystery Maven coordinates” unless your team already uses a known OpenCV Maven artifact.
+
+4) Data model (Room)
+Entities
+
+Product
+
+id: Long PK auto
+
+name: String (required)
+
+brand: String?
+
+category: String?
+
+createdAt: Long
+
+ReferenceImage
+
+id: Long PK auto
+
+productId: Long FK
+
+filePath: String (internal storage path)
+
+width: Int
+
+height: Int
+
+createdAt: Long
+
+ReferenceFeatures
+
+referenceImageId: Long PK (same as ReferenceImage.id)
+
+kpFilePath: String
+
+descFilePath: String
+
+extractorVersion: Int
+
+Constraints
+
+Max 8 reference images per product (enforced in UI)
+
+5) Storage contracts (NO ambiguity)
+5.1 Image storage
+
+Save JPEG files to:
+/files/products/<productId>/<refImageId>.jpg
+
+5.2 Feature serialization format (binary, deterministic)
+
+Store keypoints and descriptors separately.
+
+Keypoints file (.kp)
+
+Binary, little-endian:
+
+4 bytes magic: SSKP
+
+int32 version (1)
+
+int32 count (N)
+
+Repeat N times:
+
+float32 x
+
+float32 y
+
+float32 size
+
+float32 angle
+
+float32 response
+
+int32 octave
+
+int32 classId
+
+Descriptors file (.desc)
+
+Binary, little-endian:
+
+4 bytes magic: SSDS
+
+int32 version (1)
+
+int32 rows
+
+int32 cols
+
+int32 type (OpenCV Mat type int)
+
+int32 byteLen
+
+byteLen raw bytes (Mat data)
+
+Rule: if extractorVersion changes → recompute both files.
+
+6) Vision + guidance method contracts (copy/paste spec)
+
+These signatures are the “API” between camera → vision → guidance.
+
+// vision/model/DetectionResult.kt
+data class DetectionResult(
+  val bbox: android.graphics.RectF,   // in frame coordinates (after rotation + scaling)
+  val inliers: Int,                  // score
+  val area: Float                    // bbox area
+)
+
+// vision/model/RefTemplate.kt
+data class RefTemplate(
+  val refImageId: Long,
+  val width: Int,
+  val height: Int,
+  val keypoints: List<KeyPointLite>,
+  val descriptors: org.opencv.core.Mat
+)
+
+data class KeyPointLite(
+  val x: Float, val y: Float,
+  val size: Float, val angle: Float,
+  val response: Float,
+  val octave: Int, val classId: Int
+)
+
+// vision/VisionEngine.kt
+interface VisionEngine {
+  fun loadTemplates(productId: Long)
+  fun processFrame(gray: org.opencv.core.Mat, frameW: Int, frameH: Int): DetectionResult?
+  fun release()
+}
+
+// guidance/model/Guidance.kt
+enum class Direction { LEFT, RIGHT, UP, DOWN, FOUND }
+data class GuidanceState(val direction: Direction)
+
+// guidance/GuidanceController.kt
+class GuidanceController {
+  fun update(result: DetectionResult?, frameW: Int, frameH: Int, nowMs: Long): Direction?
+}
+
+7) Camera pipeline (deterministic behavior)
+7.1 Analyzer policy
+
+Backpressure: KEEP_ONLY_LATEST
+
+Convert to grayscale from Y plane only
+
+Rotate to upright using rotationDegrees
+
+Downscale to target width (e.g., 640) for processing
+
+Frame gating: timestamp-based max FPS (no queues)
+
+Exact FPS gating rule
+
+Maintain lastProcessedMs
+
+If nowMs - lastProcessedMs < 120ms → skip frame (≈ 8 FPS max)
+
+Otherwise process and set lastProcessedMs = nowMs
+
+7.2 ShelfAnalyzer pseudocode
+analyze(imageProxy):
+  now = uptimeMillis()
+  if now - lastProcessedMs < 120ms: close & return
+
+  grayMat = YuvToGray.fromYPlane(imageProxy)  // Mat(H, W, CV_8UC1)
+  rotated = rotate(grayMat, rotationDegrees)
+  scaled = downscaleToWidth(rotated, 640)
+
+  result = visionEngine.processFrame(scaled, scaledW, scaledH)
+  dir = guidanceController.update(result, scaledW, scaledH, now)
+  if dir != null: tonePlayer.play(dir, now)
+
+  lastProcessedMs = now
+  close imageProxy
+
+8) Vision algorithm (ORB + BFMatcher + RANSAC) — exact steps
+8.1 ORB params (Config constants)
+object Config {
+  const val ORB_REF_NFEATURES = 800
+  const val ORB_FRAME_NFEATURES = 600
+  const val RATIO_TEST = 0.75f
+  const val MIN_GOOD_MATCHES = 15
+  const val MIN_INLIERS = 12
+  const val RANSAC_THRESH = 5.0
+}
+
+8.2 Per-frame process (TemplateMatcher)
+
+For selected product’s templates (3–8):
+
+Extract ORB (kpF, descF) from the frame.
+
+For each template T:
+
+knnMatch(descT, descF, k=2)
+
+Ratio test (m1.distance < RATIO_TEST * m2.distance)
+
+If goodMatches < MIN_GOOD_MATCHES → reject
+
+Build point pairs (ptsT, ptsF) from keypoints
+
+Compute homography: H = findHomography(ptsT, ptsF, RANSAC, RANSAC_THRESH)
+
+Count inliers (from mask); if < MIN_INLIERS → reject
+
+Project template corners with perspectiveTransform → quad
+
+Convert quad → AABB bbox
+
+Compute bbox area
+
+Candidate score = inliers
+
+Select candidate:
+
+Primary: largest bbox area
+
+Tie-break: higher inliers
+
+Return DetectionResult(bbox, inliers, area) or null.
+
+Reject conditions (POC)
+
+bbox area < 1% of frame area
+
+bbox outside frame bounds beyond small tolerance (clamp or reject)
+
+9) Guidance logic + tone playback (exact rules)
+9.1 Direction decision
+
+Compute:
+
+frame center (cx, cy)
+
+bbox center (bx, by)
+
+dx = (bx - cx) / frameW
+
+dy = (by - cy) / frameH
+
+Tolerance + hysteresis:
+
+Enter FOUND if abs(dx) <= 0.08 && abs(dy) <= 0.08
+
+Exit FOUND only if abs(dx) > 0.10 || abs(dy) > 0.10
+
+Direction selection when not found:
+
+If abs(dx) > abs(dy):
+
+dx < 0 → LEFT else RIGHT
+
+Else:
+
+dy < 0 → UP else DOWN
+
+9.2 Tone throttling (SoundPool)
+
+Direction tones: at most every 120ms
+
+FOUND tone: at most every 250ms
+
+If result == null: no tones (silence)
+
+Tone assets
+Use bundled res/raw/tone_*.wav (simple sine beeps are fine). Name mapping is the contract:
+
+tone_left.wav, tone_right.wav, tone_up.wav, tone_down.wav, tone_found.wav
+
+10) “Loading phase” implementation (simple, assisted)
+
+ProductEditActivity uses CameraX ImageCapture
+
+“Add photo” saves JPEG, creates ReferenceImage row
+
+After save, run feature extraction:
+
+For POC, do it on a background thread (single-thread executor) and show a simple progress indicator
+
+Save .kp and .desc files and create/update ReferenceFeatures
+
+11) Minimal “definition of done” checklist for AI-generated app
+
+ Create/Save/Delete product
+
+ Capture up to 8 photos per product
+
+ Extract and persist ORB features per photo
+
+ Scan mode runs CameraX analysis at ≤8 FPS effective
+
+ VisionEngine returns bbox for visible product in reasonable cases
+
+ Guidance tones play correctly and reach FOUND when centered
+
+ Works offline; all artifacts stored in app-private storage
