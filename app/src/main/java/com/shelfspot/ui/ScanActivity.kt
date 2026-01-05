@@ -6,16 +6,26 @@ import android.os.Bundle
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.shelfspot.R
 import com.shelfspot.camera.CameraController
 import com.shelfspot.camera.ShelfAnalyzer
+import com.shelfspot.data.AppDatabase
+import com.shelfspot.data.repo.ProductRepository
 import com.shelfspot.guidance.GuidanceController
 import com.shelfspot.guidance.TonePlayer
-import com.shelfspot.vision.VisionEngine
+import com.shelfspot.storage.FeatureStore
+import com.shelfspot.vision.OrbExtractor
+import com.shelfspot.vision.TemplateMatcher
+import com.shelfspot.vision.VisionEngineImpl
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -27,8 +37,10 @@ class ScanActivity : AppCompatActivity() {
     private lateinit var cameraController: CameraController
     private lateinit var tonePlayer: TonePlayer
     private lateinit var cameraExecutor: ExecutorService
+    private lateinit var visionEngine: VisionEngineImpl
 
     private lateinit var scanButton: Button
+    private lateinit var previewView: PreviewView
 
     private val requestPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { isGranted: Boolean ->
@@ -41,7 +53,13 @@ class ScanActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContentView(R.layout.activity_scan)
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main)) { v, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
+            insets
+        }
 
         productId = intent.getLongExtra("PRODUCT_ID", -1)
         if (productId == -1L) {
@@ -52,15 +70,21 @@ class ScanActivity : AppCompatActivity() {
 
         val productNameText = findViewById<TextView>(R.id.product_name_text)
         scanButton = findViewById(R.id.scan_button)
-        val previewView = findViewById<PreviewView>(R.id.preview_view)
+        previewView = findViewById(R.id.preview_view)
 
         productNameText.text = "Scanning for Product #$productId" // Placeholder
 
         tonePlayer = TonePlayer(this)
         cameraExecutor = Executors.newSingleThreadExecutor()
 
-        // Placeholder for VisionEngine. The real one will be created inside startScanning()
-        // because it depends on the productId.
+        val db = AppDatabase.getDatabase(this)
+        visionEngine = VisionEngineImpl(
+            productRepository = ProductRepository(db.productDao(), db.referenceImageDao(), db.referenceFeaturesDao()),
+            featureStore = FeatureStore(this),
+            orbExtractor = OrbExtractor(),
+            templateMatcher = TemplateMatcher(),
+            scope = CoroutineScope(Dispatchers.IO)
+        )
 
         scanButton.setOnClickListener {
             if (isScanning) {
@@ -76,21 +100,13 @@ class ScanActivity : AppCompatActivity() {
     }
 
     private fun startScanning() {
-        // The VisionEngine needs to be created here with the productId.
-        // Since we don't have the OpenCV dependency, we'll use a placeholder.
-        val visionEngine: VisionEngine = object : VisionEngine {
-            override fun loadTemplates(productId: Long) {}
-            override fun processFrame(gray: org.opencv.core.Mat, frameW: Int, frameH: Int): com.shelfspot.vision.model.DetectionResult? = null
-            override fun release() {}
-        }
-
         val shelfAnalyzer = ShelfAnalyzer(
             visionEngine = visionEngine,
             guidanceController = GuidanceController(),
             tonePlayer = tonePlayer
         )
 
-        cameraController = CameraController(this, findViewById(R.id.preview_view), this, shelfAnalyzer, cameraExecutor)
+        cameraController = CameraController(this, previewView, this, shelfAnalyzer, cameraExecutor)
 
         visionEngine.loadTemplates(productId)
         cameraController.start()
@@ -115,5 +131,6 @@ class ScanActivity : AppCompatActivity() {
             tonePlayer.release()
         }
         cameraExecutor.shutdown()
+        visionEngine.release()
     }
 }
