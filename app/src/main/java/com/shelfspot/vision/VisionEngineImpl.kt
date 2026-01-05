@@ -1,5 +1,6 @@
 package com.shelfspot.vision
 
+import android.graphics.BitmapFactory
 import com.shelfspot.config.Config
 import com.shelfspot.data.repo.ProductRepository
 import com.shelfspot.storage.FeatureStore
@@ -8,8 +9,11 @@ import com.shelfspot.vision.model.RefTemplate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import org.opencv.android.Utils
 import org.opencv.core.Mat
+import org.opencv.core.MatOfKeyPoint
 import org.opencv.features2d.ORB
+import org.opencv.imgproc.Imgproc
 
 class VisionEngineImpl(
     private val productRepository: ProductRepository,
@@ -26,20 +30,29 @@ class VisionEngineImpl(
         scope.launch(Dispatchers.IO) {
             val images = productRepository.getImagesForProduct(productId)
             val loadedTemplates = mutableListOf<RefTemplate>()
+            val templateOrb = ORB.create(Config.ORB_REF_NFEATURES, 1.2f, 8, 31, 0, 2, ORB.HARRIS_SCORE, 31, 20)
 
             images.forEach { image ->
-                val features = featureStore.loadFeatures(image.id)
-                if (features != null) {
-                    val keypoints = features.first
-                    val descriptors = features.second as? Mat
-                    if (descriptors != null) {
-                        loadedTemplates.add(
-                            RefTemplate(image.id, image.width, image.height, keypoints, descriptors)
-                        )
-                    }
-                } else {
-                    // In a real app, you would load the image, compute features,
-                    // and save them here.
+                var features = featureStore.loadFeatures(image.id)
+                if (features == null) {
+                    val bmp = BitmapFactory.decodeFile(image.filePath)
+                    val mat = Mat()
+                    Utils.bitmapToMat(bmp, mat)
+                    Imgproc.cvtColor(mat, mat, Imgproc.COLOR_RGBA2GRAY)
+                    val (keypointsMat, descriptors) = orbExtractor.extract(mat, templateOrb)
+                    val keypoints = KeyPointConverter.toList(keypointsMat)
+                    featureStore.saveFeatures(image.id, keypoints, descriptors)
+                    mat.release()
+                    keypointsMat.release()
+                    features = keypoints to descriptors
+                }
+
+                val keypoints = features.first
+                val descriptors = features.second
+                if (descriptors is Mat) {
+                    loadedTemplates.add(
+                        RefTemplate(image.id, image.width, image.height, keypoints, descriptors)
+                    )
                 }
             }
             templates = loadedTemplates
@@ -49,13 +62,10 @@ class VisionEngineImpl(
     override fun processFrame(gray: Mat, frameW: Int, frameH: Int): DetectionResult? {
         if (templates.isEmpty()) return null
 
-        val (frameKeypoints, frameDescriptors) = orbExtractor.extract(gray, orb)
-        val result = templateMatcher.match(frameKeypoints as org.opencv.core.MatOfKeyPoint, frameDescriptors, templates)
+        val (frameKeypointsMat, frameDescriptors) = orbExtractor.extract(gray, orb)
+        val result = templateMatcher.match(frameKeypointsMat, frameDescriptors, templates)
 
-        // The extract method in OrbExtractor needs to be updated to return the correct types
-        // for this to compile without casting.
-
-        (frameKeypoints as org.opencv.core.MatOfKeyPoint).release()
+        frameKeypointsMat.release()
         frameDescriptors.release()
         return result
     }

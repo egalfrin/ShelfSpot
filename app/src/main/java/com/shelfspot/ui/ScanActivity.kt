@@ -3,6 +3,7 @@ package com.shelfspot.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.View
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
@@ -38,9 +39,11 @@ class ScanActivity : AppCompatActivity() {
     private lateinit var tonePlayer: TonePlayer
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var visionEngine: VisionEngineImpl
+    private lateinit var guidanceController: GuidanceController
 
     private lateinit var scanButton: Button
     private lateinit var previewView: PreviewView
+    private lateinit var guidanceView: GuidanceView
 
     private val requestPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { isGranted: Boolean ->
@@ -71,11 +74,13 @@ class ScanActivity : AppCompatActivity() {
         val productNameText = findViewById<TextView>(R.id.product_name_text)
         scanButton = findViewById(R.id.scan_button)
         previewView = findViewById(R.id.preview_view)
+        guidanceView = findViewById(R.id.guidance_view)
 
         productNameText.text = "Scanning for Product #$productId" // Placeholder
 
         tonePlayer = TonePlayer(this)
         cameraExecutor = Executors.newSingleThreadExecutor()
+        guidanceController = GuidanceController()
 
         val db = AppDatabase.getDatabase(this)
         visionEngine = VisionEngineImpl(
@@ -102,8 +107,13 @@ class ScanActivity : AppCompatActivity() {
     private fun startScanning() {
         val shelfAnalyzer = ShelfAnalyzer(
             visionEngine = visionEngine,
-            guidanceController = GuidanceController(),
-            tonePlayer = tonePlayer
+            guidanceController = guidanceController,
+            tonePlayer = tonePlayer,
+            onDirectionChanged = { direction ->
+                runOnUiThread {
+                    guidanceView.setDirection(direction)
+                }
+            }
         )
 
         cameraController = CameraController(this, previewView, this, shelfAnalyzer, cameraExecutor)

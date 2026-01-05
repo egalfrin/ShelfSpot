@@ -4,13 +4,12 @@ import android.content.Context
 import com.shelfspot.vision.model.KeyPointLite
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.opencv.core.Mat
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-
-// import org.opencv.core.Mat
 
 class FeatureStore(private val context: Context) {
 
@@ -35,23 +34,20 @@ class FeatureStore(private val context: Context) {
     suspend fun saveFeatures(
         refImageId: Long,
         keypoints: List<KeyPointLite>,
-        // descriptors: Mat
+        descriptors: Mat
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         val kpFile = getKpPath(refImageId)
         val descFile = getDescPath(refImageId)
 
         // --- Save Keypoints ---
         FileOutputStream(kpFile).channel.use { channel ->
-            val buffer = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN)
+            val buffer = ByteBuffer.allocate(28 * keypoints.size + 12).order(ByteOrder.LITTLE_ENDIAN)
 
             // Write header
             buffer.putInt(KP_MAGIC).putInt(FEATURE_VERSION).putInt(keypoints.size)
-            buffer.flip()
-            channel.write(buffer.slice(0, 12))
 
             // Write keypoints
             keypoints.forEach { kp ->
-                buffer.clear()
                 buffer.putFloat(kp.x)
                 buffer.putFloat(kp.y)
                 buffer.putFloat(kp.size)
@@ -59,13 +55,12 @@ class FeatureStore(private val context: Context) {
                 buffer.putFloat(kp.response)
                 buffer.putInt(kp.octave)
                 buffer.putInt(kp.classId)
-                buffer.flip()
-                channel.write(buffer)
             }
+            buffer.flip()
+            channel.write(buffer)
         }
 
-        // --- Save Descriptors (OpenCV dependent) ---
-        /*
+        // --- Save Descriptors ---
         FileOutputStream(descFile).channel.use { channel ->
             val rows = descriptors.rows()
             val cols = descriptors.cols()
@@ -75,28 +70,26 @@ class FeatureStore(private val context: Context) {
             descriptors.get(0, 0, data)
             val dataSize = data.size
 
-            val headerBuffer = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+            val headerBuffer = ByteBuffer.allocate(24 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
             headerBuffer.putInt(DESC_MAGIC)
             headerBuffer.putInt(FEATURE_VERSION)
             headerBuffer.putInt(rows)
             headerBuffer.putInt(cols)
             headerBuffer.putInt(type)
             headerBuffer.putInt(dataSize)
+            headerBuffer.put(data)
             headerBuffer.flip()
             channel.write(headerBuffer)
-
-            channel.write(ByteBuffer.wrap(data))
         }
-        */
 
         Pair(kpFile.absolutePath, descFile.absolutePath)
     }
 
-    suspend fun loadFeatures(refImageId: Long): Pair<List<KeyPointLite>, Any?>? = withContext(Dispatchers.IO) {
+    suspend fun loadFeatures(refImageId: Long): Pair<List<KeyPointLite>, Mat>? = withContext(Dispatchers.IO) {
         val kpFile = getKpPath(refImageId)
         val descFile = getDescPath(refImageId)
 
-        if (!kpFile.exists() /*|| !descFile.exists()*/) {
+        if (!kpFile.exists() || !descFile.exists()) {
             return@withContext null
         }
 
@@ -134,9 +127,8 @@ class FeatureStore(private val context: Context) {
             }
         }
 
-        // --- Load Descriptors (OpenCV dependent) ---
-        var descriptors: Any? = null
-        /*
+        // --- Load Descriptors ---
+        val descriptors: Mat
         FileInputStream(descFile).channel.use { channel ->
             val headerBuffer = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
             channel.read(headerBuffer)
@@ -155,11 +147,9 @@ class FeatureStore(private val context: Context) {
             channel.read(dataBuffer)
             val data = dataBuffer.array()
 
-            val mat = Mat(rows, cols, type)
-            mat.put(0, 0, data)
-            descriptors = mat
+            descriptors = Mat(rows, cols, type)
+            descriptors.put(0, 0, data)
         }
-        */
 
         Pair(keypoints, descriptors)
     }

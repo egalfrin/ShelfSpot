@@ -6,6 +6,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import com.shelfspot.guidance.GuidanceController
 import com.shelfspot.guidance.TonePlayer
+import com.shelfspot.guidance.model.Direction
 import com.shelfspot.vision.VisionEngine
 import org.opencv.core.Core
 import org.opencv.core.Mat
@@ -13,7 +14,8 @@ import org.opencv.core.Mat
 class ShelfAnalyzer(
     private val visionEngine: VisionEngine,
     private val guidanceController: GuidanceController,
-    private val tonePlayer: TonePlayer
+    private val tonePlayer: TonePlayer,
+    private val onDirectionChanged: ((Direction?) -> Unit)? = null
 ) : ImageAnalysis.Analyzer {
 
     private var lastProcessedMs = 0L
@@ -53,6 +55,8 @@ class ShelfAnalyzer(
 
                 val result = visionEngine.processFrame(rotatedMat, rotatedMat.width(), rotatedMat.height())
                 val direction = guidanceController.update(result, rotatedMat.width(), rotatedMat.height(), nowMs)
+
+                onDirectionChanged?.invoke(direction)
 
                 if (direction != null) {
                     tonePlayer.play(direction, nowMs)

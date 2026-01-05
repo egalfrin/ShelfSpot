@@ -20,18 +20,23 @@ class CameraController(
     private val cameraExecutor: ExecutorService
 ) {
 
-    private var cameraProvider: ProcessCameraProvider? = null
     private val cameraProviderFuture: ListenableFuture<ProcessCameraProvider> = ProcessCameraProvider.getInstance(context)
 
-    init {
+    fun start() {
         cameraProviderFuture.addListener({
-            cameraProvider = cameraProviderFuture.get()
+            val cameraProvider = try {
+                cameraProviderFuture.get()
+            } catch (e: Exception) {
+                Log.e("CameraController", "Failed to get camera provider", e)
+                return@addListener
+            }
+            bindUseCases(cameraProvider)
         }, ContextCompat.getMainExecutor(context))
     }
 
-    fun start() {
-        val cameraProvider = cameraProvider ?: return
-        cameraProvider.unbindAll() // Unbind use cases before rebinding
+    private fun bindUseCases(cameraProvider: ProcessCameraProvider) {
+        // Unbind use cases before rebinding
+        cameraProvider.unbindAll()
 
         val cameraSelector = CameraSelector.Builder()
             .requireLensFacing(CameraSelector.LENS_FACING_BACK)
@@ -60,6 +65,12 @@ class CameraController(
     }
 
     fun stop() {
-        cameraProvider?.unbindAll()
+        cameraProviderFuture.addListener({
+             try {
+                cameraProviderFuture.get().unbindAll()
+            } catch (exc: Exception) {
+                Log.e("CameraController", "Failed to unbind camera use cases", exc)
+            }
+        }, ContextCompat.getMainExecutor(context))
     }
 }
