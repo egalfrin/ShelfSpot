@@ -1,9 +1,10 @@
 package com.shelfspot.data.repo
 
 import com.shelfspot.data.dao.ProductDao
-import com.shelfspot.data.dao.ReferenceFeaturesDao
+import com.shelfspot.data.dao.ReferenceEmbeddingDao
 import com.shelfspot.data.dao.ReferenceImageDao
 import com.shelfspot.data.entity.Product
+import com.shelfspot.data.entity.ReferenceEmbedding
 import com.shelfspot.data.entity.ReferenceImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -11,7 +12,7 @@ import kotlinx.coroutines.withContext
 class ProductRepository(
     internal val productDao: ProductDao,
     internal val referenceImageDao: ReferenceImageDao,
-    internal val referenceFeaturesDao: ReferenceFeaturesDao
+    internal val referenceEmbeddingDao: ReferenceEmbeddingDao
 ) {
 
     suspend fun getAllProducts(): List<Product> = withContext(Dispatchers.IO) {
@@ -48,5 +49,13 @@ class ProductRepository(
 
     suspend fun updateReferenceImage(image: ReferenceImage) = withContext(Dispatchers.IO) {
         referenceImageDao.update(image)
+    }
+
+    suspend fun insertReferenceEmbedding(embedding: ReferenceEmbedding) = withContext(Dispatchers.IO) {
+        referenceEmbeddingDao.insert(embedding)
+    }
+
+    suspend fun getEmbeddingForImage(referenceImageId: Long): ReferenceEmbedding? = withContext(Dispatchers.IO) {
+        referenceEmbeddingDao.getEmbeddingForImage(referenceImageId)
     }
 }

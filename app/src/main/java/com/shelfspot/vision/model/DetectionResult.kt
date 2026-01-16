@@ -4,6 +4,5 @@ import android.graphics.RectF
 
 data class DetectionResult(
   val bbox: RectF,
-  val inliers: Int,
-  val area: Float
+  val score: Float
 )

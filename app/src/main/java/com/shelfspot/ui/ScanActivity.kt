@@ -3,7 +3,6 @@ package com.shelfspot.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
-import android.view.View
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
@@ -21,12 +20,10 @@ import com.shelfspot.data.AppDatabase
 import com.shelfspot.data.repo.ProductRepository
 import com.shelfspot.guidance.GuidanceController
 import com.shelfspot.guidance.TonePlayer
-import com.shelfspot.storage.FeatureStore
-import com.shelfspot.vision.OrbExtractor
-import com.shelfspot.vision.TemplateMatcher
-import com.shelfspot.vision.VisionEngineImpl
+import com.shelfspot.vision.VisionEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -38,12 +35,13 @@ class ScanActivity : AppCompatActivity() {
     private lateinit var cameraController: CameraController
     private lateinit var tonePlayer: TonePlayer
     private lateinit var cameraExecutor: ExecutorService
-    private lateinit var visionEngine: VisionEngineImpl
+    private lateinit var visionEngine: VisionEngine
     private lateinit var guidanceController: GuidanceController
 
     private lateinit var scanButton: Button
     private lateinit var previewView: PreviewView
     private lateinit var guidanceView: GuidanceView
+    private lateinit var productRepository: ProductRepository
 
     private val requestPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { isGranted: Boolean ->
@@ -76,20 +74,27 @@ class ScanActivity : AppCompatActivity() {
         previewView = findViewById(R.id.preview_view)
         guidanceView = findViewById(R.id.guidance_view)
 
-        productNameText.text = "Scanning for Product #$productId" // Placeholder
-
         tonePlayer = TonePlayer(this)
         cameraExecutor = Executors.newSingleThreadExecutor()
         guidanceController = GuidanceController()
 
         val db = AppDatabase.getDatabase(this)
-        visionEngine = VisionEngineImpl(
-            productRepository = ProductRepository(db.productDao(), db.referenceImageDao(), db.referenceFeaturesDao()),
-            featureStore = FeatureStore(this),
-            orbExtractor = OrbExtractor(),
-            templateMatcher = TemplateMatcher(),
-            scope = CoroutineScope(Dispatchers.IO)
-        )
+        productRepository = ProductRepository(db.productDao(), db.referenceImageDao(), db.referenceEmbeddingDao())
+        
+        visionEngine = VisionEngine(this)
+
+        CoroutineScope(Dispatchers.IO).launch {
+             val images = productRepository.getImagesForProduct(productId)
+             val embeddings = images.mapNotNull { 
+                 productRepository.getEmbeddingForImage(it.id)?.embedding 
+             }
+             visionEngine.loadTargetProduct(embeddings)
+             
+             val product = productRepository.getProduct(productId)
+             runOnUiThread {
+                 productNameText.text = product?.name ?: "Unknown Product"
+             }
+        }
 
         scanButton.setOnClickListener {
             if (isScanning) {
@@ -117,8 +122,6 @@ class ScanActivity : AppCompatActivity() {
         )
 
         cameraController = CameraController(this, previewView, this, shelfAnalyzer, cameraExecutor)
-
-        visionEngine.loadTemplates(productId)
         cameraController.start()
         isScanning = true
         scanButton.text = "Stop Scanning"

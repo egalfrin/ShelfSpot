@@ -4,21 +4,24 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
 import com.shelfspot.data.dao.ProductDao
-import com.shelfspot.data.dao.ReferenceFeaturesDao
+import com.shelfspot.data.dao.ReferenceEmbeddingDao
 import com.shelfspot.data.dao.ReferenceImageDao
+import com.shelfspot.data.entity.Converters
 import com.shelfspot.data.entity.Product
-import com.shelfspot.data.entity.ReferenceFeatures
+import com.shelfspot.data.entity.ReferenceEmbedding
 import com.shelfspot.data.entity.ReferenceImage
 
 @Database(
-    entities = [Product::class, ReferenceImage::class, ReferenceFeatures::class],
-    version = 1
+    entities = [Product::class, ReferenceImage::class, ReferenceEmbedding::class],
+    version = 2
 )
+@TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun productDao(): ProductDao
     abstract fun referenceImageDao(): ReferenceImageDao
-    abstract fun referenceFeaturesDao(): ReferenceFeaturesDao
+    abstract fun referenceEmbeddingDao(): ReferenceEmbeddingDao
 
     companion object {
         @Volatile
@@ -30,7 +33,9 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "shelfspot_database"
-                ).build()
+                )
+                .fallbackToDestructiveMigration()
+                .build()
                 INSTANCE = instance
                 instance
             }
